@@ -1,7 +1,14 @@
 package exporter
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
 
 	"github.com/joluc/maersk-exporter/pkg/config"
 	"github.com/joluc/maersk-exporter/pkg/models"
@@ -107,4 +114,76 @@ func TestGetPositions(t *testing.T) {
 		t.Error("modifying returned positions affected original")
 	}
 	client.mu.RUnlock()
+}
+
+// A server that answers pings but never sends data must be detected as stalled.
+func TestConnectAndListenDetectsStall(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		// Read the subscription and pings (the default ping handler answers with pongs), send nothing.
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	client := NewAISStreamClient(config.Config{FilterVesselNames: []string{"MAERSK"}})
+	client.url = "ws" + strings.TrimPrefix(srv.URL, "http")
+	client.stallTimeout = 300 * time.Millisecond
+
+	done := make(chan error, 1)
+	go func() { done <- client.connectAndListen(context.Background()) }()
+
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "no data for") {
+			t.Fatalf("expected stall error, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("stalled connection was not closed")
+	}
+	if got := client.Stats().Stalls; got != 1 {
+		t.Errorf("expected 1 stall, got %d", got)
+	}
+}
+
+// Messages from any vessel count as stream activity, matched or not.
+func TestConnectAndListenTracksMessages(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		conn.ReadMessage() // subscription
+		for _, name := range []string{"MSC ANNA", "MAERSK DENVER"} {
+			conn.WriteMessage(websocket.TextMessage, []byte(`{"MetaData":{"MMSI":1,"ShipName":"`+name+`"}}`))
+		}
+		conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
+		time.Sleep(100 * time.Millisecond)
+	}))
+	defer srv.Close()
+
+	client := NewAISStreamClient(config.Config{FilterVesselNames: []string{"MAERSK"}})
+	client.url = "ws" + strings.TrimPrefix(srv.URL, "http")
+	_ = client.connectAndListen(context.Background())
+
+	st := client.Stats()
+	if st.MessagesTotal != 2 {
+		t.Errorf("expected 2 messages, got %d", st.MessagesTotal)
+	}
+	if st.LastMessage.IsZero() {
+		t.Error("expected last message time to be set")
+	}
+	if len(client.GetPositions()) != 1 {
+		t.Errorf("expected 1 filtered position, got %d", len(client.GetPositions()))
+	}
 }

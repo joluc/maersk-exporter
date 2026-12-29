@@ -90,6 +90,19 @@ func (e *Exporter) MetricsHandler(w http.ResponseWriter, _ *http.Request) {
 	writeMetric(&b, "maersk_positions_total", "Number of vessels with AIS positions", "gauge",
 		fmt.Sprintf("%d", len(s.Positions)))
 
+	// AIS stream health: a stalled stream otherwise only shows as positions_total going flat
+	st := e.aisClient.Stats()
+	if !st.LastMessage.IsZero() {
+		writeMetric(&b, "maersk_ais_last_message_timestamp_seconds", "Unix timestamp of the last AIS message received (any vessel)", "gauge",
+			fmt.Sprintf("%d", st.LastMessage.Unix()))
+	}
+	writeMetric(&b, "maersk_ais_messages_total", "AIS messages received from the stream (any vessel)", "counter",
+		fmt.Sprintf("%d", st.MessagesTotal))
+	writeMetric(&b, "maersk_ais_reconnects_total", "AIS stream reconnects after an error or stall", "counter",
+		fmt.Sprintf("%d", st.Reconnects))
+	writeMetric(&b, "maersk_ais_stalls_total", "AIS stream connections closed because no data arrived", "counter",
+		fmt.Sprintf("%d", st.Stalls))
+
 	// Per-vessel metadata metrics
 	if len(s.Vessels) > 0 {
 		writeMetricHeader(&b, "maersk_vessel_capacity_teu", "Vessel capacity in TEU", "gauge")

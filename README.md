@@ -42,6 +42,10 @@ A Prometheus metrics exporter that combines Maersk Vessels API (metadata) with A
 | `maersk_scrapes_total` | counter | Total number of /metrics endpoint scrapes |
 | `maersk_vessels_total` | gauge | Number of vessels tracked from Maersk API |
 | `maersk_positions_total` | gauge | Number of vessels with real-time AIS positions |
+| `maersk_ais_last_message_timestamp_seconds` | gauge | Unix timestamp of the last AIS message received (any vessel) |
+| `maersk_ais_messages_total` | counter | AIS messages received from the stream (any vessel) |
+| `maersk_ais_reconnects_total` | counter | Stream reconnects after an error or stall |
+| `maersk_ais_stalls_total` | counter | Connections closed because no data arrived for 5 minutes |
 
 ### Per-Vessel Metadata Metrics
 

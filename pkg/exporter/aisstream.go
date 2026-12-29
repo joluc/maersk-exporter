@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -33,19 +34,57 @@ type AISMessage struct {
 	} `json:"Message"`
 }
 
+const (
+	aisStreamURL = "wss://stream.aisstream.io/v0/stream"
+	// The global stream delivers many messages per second. A connection that still answers
+	// pings but sends nothing for this long is stalled and gets replaced.
+	defaultStallTimeout = 5 * time.Minute
+)
+
 // AISStreamClient manages the WebSocket connection to AISStream.io.
 type AISStreamClient struct {
 	cfg       config.Config
 	positions map[string]models.AISPosition
 	mu        sync.RWMutex
+
+	url          string
+	stallTimeout time.Duration
+
+	lastMessage   atomic.Int64 // unix seconds of the last message of any vessel, 0 before the first
+	messagesTotal atomic.Uint64
+	reconnects    atomic.Uint64
+	stalls        atomic.Uint64
 }
 
 // NewAISStreamClient creates a new AISStream client.
 func NewAISStreamClient(cfg config.Config) *AISStreamClient {
 	return &AISStreamClient{
-		cfg:       cfg,
-		positions: make(map[string]models.AISPosition),
+		cfg:          cfg,
+		positions:    make(map[string]models.AISPosition),
+		url:          aisStreamURL,
+		stallTimeout: defaultStallTimeout,
 	}
+}
+
+// StreamStats is a point-in-time view of the stream health counters.
+type StreamStats struct {
+	LastMessage   time.Time // zero before the first message
+	MessagesTotal uint64
+	Reconnects    uint64
+	Stalls        uint64
+}
+
+// Stats returns the current stream health counters.
+func (c *AISStreamClient) Stats() StreamStats {
+	st := StreamStats{
+		MessagesTotal: c.messagesTotal.Load(),
+		Reconnects:    c.reconnects.Load(),
+		Stalls:        c.stalls.Load(),
+	}
+	if ts := c.lastMessage.Load(); ts > 0 {
+		st.LastMessage = time.Unix(ts, 0)
+	}
+	return st
 }
 
 // Run starts the WebSocket client with auto-reconnect.
@@ -56,7 +95,12 @@ func (c *AISStreamClient) Run(ctx context.Context) {
 				return
 			}
 			slog.Error("aisstream error, reconnecting", "error", err)
-			time.Sleep(5 * time.Second)
+			c.reconnects.Add(1)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Second):
+			}
 		}
 	}
 }
@@ -67,7 +111,7 @@ func (c *AISStreamClient) connectAndListen(ctx context.Context) error {
 		HandshakeTimeout: 45 * time.Second,
 	}
 
-	conn, _, err := dialer.DialContext(ctx, "wss://stream.aisstream.io/v0/stream", nil)
+	conn, _, err := dialer.DialContext(ctx, c.url, nil)
 	if err != nil {
 		return fmt.Errorf("dialing websocket: %w", err)
 	}
@@ -114,12 +158,43 @@ func (c *AISStreamClient) connectAndListen(ctx context.Context) error {
 
 	slog.Info("connected to aisstream.io", "filters", c.cfg.FilterVesselNames)
 
+	// Stall watchdog: pongs keep the read deadline alive even when no data arrives, so a
+	// connection whose subscription died would otherwise hang forever with stale positions.
+	var lastData atomic.Int64
+	lastData.Store(time.Now().UnixNano())
+	var stalled atomic.Bool
+	go func() {
+		ticker := time.NewTicker(c.stallTimeout / 5)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-pingCtx.Done():
+				return
+			case <-ticker.C:
+				if time.Since(time.Unix(0, lastData.Load())) > c.stallTimeout {
+					stalled.Store(true)
+					c.stalls.Add(1)
+					slog.Warn("aisstream stalled, closing connection", "no_data_for", c.stallTimeout)
+					conn.Close()
+					return
+				}
+			}
+		}
+	}()
+
 	// Read loop
 	for {
 		_, message, err := conn.ReadMessage()
 		if err != nil {
+			if stalled.Load() {
+				return fmt.Errorf("no data for %s", c.stallTimeout)
+			}
 			return fmt.Errorf("reading message: %w", err)
 		}
+		now := time.Now()
+		lastData.Store(now.UnixNano())
+		c.lastMessage.Store(now.Unix())
+		c.messagesTotal.Add(1)
 
 		var aisMsg AISMessage
 		if err := json.Unmarshal(message, &aisMsg); err != nil {
