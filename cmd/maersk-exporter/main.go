@@ -30,8 +30,7 @@ func main() {
 		os.Exit(1)
 	}
 	if cfg.AISStreamAPIKey == "" {
-		slog.Error("aisstream-api-key is required (use flag or AISSTREAM_API_KEY env)")
-		os.Exit(1)
+		slog.Info("no aisstream-api-key set, AIS positions disabled; exporting fleet metadata only")
 	}
 	if len(cfg.FilterVesselNames) == 0 {
 		slog.Error("vessel-name-filter is required (e.g., 'MAERSK')")
@@ -52,7 +51,7 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	// Start background processes (WebSocket + periodic refresh)
+	// Start background processes (WebSocket if enabled + periodic refresh)
 	exp.Start(ctx)
 
 	// Setup HTTP routes

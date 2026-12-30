@@ -6,6 +6,9 @@
 
 A Prometheus metrics exporter that combines Maersk Vessels API (metadata) with AISStream.io (real-time positions) to provide comprehensive vessel fleet monitoring. Track Maersk vessel positions, speed, course, and fleet metadata in Prometheus.
 
+> **AIS positions are optional.** aisstream.io shuts down on 31 December 2026. Without `AISSTREAM_API_KEY` the exporter
+> skips the stream and exports only fleet metadata from the Maersk Vessels API (no `maersk_ais_*` or per-position metrics).
+
 ## Features
 
 - Real-time AIS position tracking via WebSocket streaming (AISStream.io)

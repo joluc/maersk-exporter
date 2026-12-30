@@ -30,7 +30,7 @@ func ParseFlags() (Config, error) {
 	listenAddress := flag.String("listen-address", ":9878", "Address the exporter listens on")
 	metricsPath := flag.String("metrics-path", "/metrics", "Path to expose Prometheus metrics")
 	maerskConsumerKey := flag.String("maersk-consumer-key", "", "Maersk Vessels API Consumer-Key (or set MAERSK_CONSUMER_KEY)")
-	aisstreamAPIKey := flag.String("aisstream-api-key", "", "AISStream.io API Key (or set AISSTREAM_API_KEY)")
+	aisstreamAPIKey := flag.String("aisstream-api-key", "", "AISStream.io API Key (or set AISSTREAM_API_KEY); empty disables AIS positions")
 	vesselNameFilter := flag.String("vessel-name-filter", "MAERSK", "Comma separated list of vessel name prefixes to track (e.g., 'MAERSK,MSC')")
 	vesselsRefreshInterval := flag.Duration("vessels-refresh-interval", 30*time.Minute, "How often to refresh vessel metadata from Maersk API")
 	requestTimeout := flag.Duration("request-timeout", 30*time.Second, "Timeout for each API request")

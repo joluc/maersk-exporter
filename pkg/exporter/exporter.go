@@ -25,17 +25,24 @@ type Exporter struct {
 	scrapeCount atomic.Uint64
 }
 
+// New creates an exporter. Without an AISStream API key the AIS stream is off
+// and only fleet metadata is exported.
 func New(cfg config.Config) *Exporter {
-	return &Exporter{
-		client:    &http.Client{Timeout: cfg.RequestTimeout},
-		aisClient: NewAISStreamClient(cfg),
-		cfg:       cfg,
+	e := &Exporter{
+		client: &http.Client{Timeout: cfg.RequestTimeout},
+		cfg:    cfg,
 	}
+	if cfg.AISStreamAPIKey != "" {
+		e.aisClient = NewAISStreamClient(cfg)
+	}
+	return e
 }
 
-// Start begins the background processes (WebSocket + periodic refresh).
+// Start begins the background processes (WebSocket if enabled + periodic refresh).
 func (e *Exporter) Start(ctx context.Context) {
-	go e.aisClient.Run(ctx)
+	if e.aisClient != nil {
+		go e.aisClient.Run(ctx)
+	}
 	go e.RefreshLoop(ctx)
 }
 
@@ -91,17 +98,19 @@ func (e *Exporter) MetricsHandler(w http.ResponseWriter, _ *http.Request) {
 		fmt.Sprintf("%d", len(s.Positions)))
 
 	// AIS stream health: a stalled stream otherwise only shows as positions_total going flat
-	st := e.aisClient.Stats()
-	if !st.LastMessage.IsZero() {
-		writeMetric(&b, "maersk_ais_last_message_timestamp_seconds", "Unix timestamp of the last AIS message received (any vessel)", "gauge",
-			fmt.Sprintf("%d", st.LastMessage.Unix()))
+	if e.aisClient != nil {
+		st := e.aisClient.Stats()
+		if !st.LastMessage.IsZero() {
+			writeMetric(&b, "maersk_ais_last_message_timestamp_seconds", "Unix timestamp of the last AIS message received (any vessel)", "gauge",
+				fmt.Sprintf("%d", st.LastMessage.Unix()))
+		}
+		writeMetric(&b, "maersk_ais_messages_total", "AIS messages received from the stream (any vessel)", "counter",
+			fmt.Sprintf("%d", st.MessagesTotal))
+		writeMetric(&b, "maersk_ais_reconnects_total", "AIS stream reconnects after an error or stall", "counter",
+			fmt.Sprintf("%d", st.Reconnects))
+		writeMetric(&b, "maersk_ais_stalls_total", "AIS stream connections closed because no data arrived", "counter",
+			fmt.Sprintf("%d", st.Stalls))
 	}
-	writeMetric(&b, "maersk_ais_messages_total", "AIS messages received from the stream (any vessel)", "counter",
-		fmt.Sprintf("%d", st.MessagesTotal))
-	writeMetric(&b, "maersk_ais_reconnects_total", "AIS stream reconnects after an error or stall", "counter",
-		fmt.Sprintf("%d", st.Reconnects))
-	writeMetric(&b, "maersk_ais_stalls_total", "AIS stream connections closed because no data arrived", "counter",
-		fmt.Sprintf("%d", st.Stalls))
 
 	// Per-vessel metadata metrics
 	if len(s.Vessels) > 0 {
@@ -223,7 +232,10 @@ func (e *Exporter) Refresh(ctx context.Context) {
 		return
 	}
 
-	positions := e.aisClient.GetPositions()
+	var positions map[string]models.AISPosition
+	if e.aisClient != nil {
+		positions = e.aisClient.GetPositions()
+	}
 	duration := time.Since(start)
 
 	e.snapshot = models.Snapshot{

@@ -1,9 +1,12 @@
 package exporter
 
 import (
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/joluc/maersk-exporter/pkg/config"
 	"github.com/joluc/maersk-exporter/pkg/models"
 )
 
@@ -120,5 +123,30 @@ func TestWriteMetricHeader(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(output), "\n")
 	if len(lines) != 2 {
 		t.Errorf("expected 2 lines, got %d", len(lines))
+	}
+}
+
+func TestAISDisabledWithoutAPIKey(t *testing.T) {
+	e := New(config.Config{MetricsPath: "/metrics", RequestTimeout: time.Second})
+	if e.aisClient != nil {
+		t.Fatal("expected no AIS client without an API key")
+	}
+	e.snapshot = models.Snapshot{
+		LastRefresh: time.Now(),
+		Vessels:     []models.Vessel{{VesselIMONumber: 123, VesselLongName: "MAERSK DENVER", VesselCapacityTEU: 9000}},
+	}
+
+	rec := httptest.NewRecorder()
+	e.MetricsHandler(rec, httptest.NewRequest("GET", "/metrics", nil))
+	body := rec.Body.String()
+
+	if strings.Contains(body, "maersk_ais_") {
+		t.Errorf("expected no maersk_ais_* metrics when AIS is disabled, got:\n%s", body)
+	}
+	if !strings.Contains(body, `maersk_vessel_capacity_teu{vessel_name="MAERSK DENVER",imo="123",flag=""} 9000`) {
+		t.Errorf("expected vessel metadata metrics, got:\n%s", body)
+	}
+	if !strings.Contains(body, "maersk_positions_total 0") {
+		t.Errorf("expected maersk_positions_total 0, got:\n%s", body)
 	}
 }

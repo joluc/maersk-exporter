@@ -25,6 +25,7 @@ credentials:
   existingSecret: ""
   # Only for development/testing (not recommended for production)
   maerskConsumerKey: ""
+  # Optional: leave empty to run without AIS positions (aisstream.io shuts down 2026-12-31)
   aisstreamApiKey: ""
 
 serviceAccount:
